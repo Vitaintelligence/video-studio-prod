@@ -11,11 +11,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
-CaptionFont = Literal["sans", "rounded", "condensed", "serif"]
+CaptionFont = Literal["geometric", "sans", "rounded", "condensed", "serif"]
 CaptionWeight = Literal["regular", "bold", "black"]
 CaptionPosition = Literal["bottom", "middle", "top"]
 CaptionSize = Literal["s", "m", "l"]
-PRESET_IDS = ("clean", "pop", "boxed", "karaoke", "minimal", "bold_caps")  # see services/caption_styles.py
+CaptionAlign = Literal["center", "left"]
+CaptionReveal = Literal["line", "word"]
+CaptionScrim = Literal["none", "fade_light", "fade_dark"]
+PRESET_IDS = ("ink", "sky", "ink_center", "night", "night_sky", "ink_line")  # see services/caption_styles.py
+# Ids of the first preset set: still accepted so a style saved before the redesign keeps rendering.
+LEGACY_PRESET_IDS = ("clean", "pop", "boxed", "karaoke", "minimal", "bold_caps")
 
 
 def _hex(v: str | None, *, required: bool) -> str | None:
@@ -41,15 +46,21 @@ class CaptionStyle(BaseModel):
     outline_width: float = Field(ge=0.0, le=8.0)  # px, relative to a 1080-wide frame
     box_color: str | None = None
     box_opacity: float = Field(ge=0.0, le=1.0)
-    highlight_color: str | None = None  # colour of the word being spoken
+    # Colour of the word being spoken. With reveal="word" spoken words use text_color and the current word this one.
+    highlight_color: str | None = None
     position: CaptionPosition
     size: CaptionSize
-    max_words: int = Field(ge=1, le=6)  # words per on-screen line group
+    max_words: int = Field(ge=1, le=12)  # words per on-screen caption group
+    # Added with the second preset set; the defaults reproduce the first set exactly.
+    align: CaptionAlign = "center"
+    reveal: CaptionReveal = "line"  # "word": words appear as they are spoken, later words stay hidden
+    scrim: CaptionScrim = "none"  # soft full-width fade behind the caption area
+    max_lines: int = Field(default=1, ge=1, le=3)  # >1: the renderer breaks lines itself, never more than this
 
     @field_validator("preset")
     @classmethod
     def _preset(cls, v: str) -> str:
-        if v != "custom" and v not in PRESET_IDS:
+        if v != "custom" and v not in PRESET_IDS and v not in LEGACY_PRESET_IDS:
             raise ValueError("preset must be a known preset id or 'custom'")
         return v
 

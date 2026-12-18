@@ -30,6 +30,7 @@ STYLE = {
     "preset": "custom", "font": "sans", "weight": "bold", "uppercase": False, "text_color": "#FFFFFF",
     "outline_color": "#000000", "outline_width": 3.0, "box_color": None, "box_opacity": 0.0,
     "highlight_color": "#FFD60A", "position": "bottom", "size": "m", "max_words": 3,
+    "align": "center", "reveal": "line", "scrim": "none", "max_lines": 1,
 }
 HYPERFRAMES_PRESETS = Path(__file__).resolve().parents[1] / "openmontage" / ".agents" / "skills" / \
     "hyperframes-creative" / "frame-presets"
@@ -45,7 +46,7 @@ def test_caption_style_validates_strictly():
         with pytest.raises(ValidationError):
             CaptionStyle.model_validate({**STYLE, "highlight_color": bad})
     for field, bad in [("outline_width", 8.5), ("outline_width", -1), ("box_opacity", 1.1), ("max_words", 0),
-                       ("max_words", 7), ("font", "comic"), ("weight", "thin"), ("position", "left"), ("size", "xl"),
+                       ("max_words", 13), ("align", "right"), ("reveal", "char"), ("scrim", "blur"), ("max_lines", 4), ("font", "comic"), ("weight", "thin"), ("position", "left"), ("size", "xl"),
                        ("preset", "tiktok"), ("text_color", None)]:
         with pytest.raises(ValidationError):
             CaptionStyle.model_validate({**STYLE, field: bad})
@@ -57,20 +58,31 @@ def test_caption_style_validates_strictly():
 
 def test_presets_are_valid_distinct_and_map_to_real_hyperframes_skins():
     presets = list_presets()
-    assert [p["id"] for p in presets] == list(PRESET_IDS) == ["clean", "pop", "boxed", "karaoke", "minimal", "bold_caps"]
+    assert [p["id"] for p in presets] == list(PRESET_IDS) == ["ink", "sky", "ink_center", "night", "night_sky", "ink_line"]
     looks = set()
     for p in presets:
         style = CaptionStyle.model_validate(p["style"])
         assert style.preset == p["id"] and p["name"]
         assert (HYPERFRAMES_PRESETS / p["hyperframes_skin"] / "caption-skin.html").is_file()
         looks.add(json.dumps({k: v for k, v in p["style"].items() if k != "preset"}, sort_keys=True))
+        # one family: geometric bold, no outline, no box, word reveal over a fade, at most two lines
+        assert style.font == "geometric" and style.weight == "bold" and style.reveal == "word"
+        assert style.outline_color is None and style.outline_width == 0 and style.box_color is None
+        assert style.scrim in ("fade_light", "fade_dark") and style.max_lines <= 2 and style.highlight_color
     assert len(looks) == 6
     by_id = {p["id"]: p["style"] for p in presets}
-    assert by_id["pop"]["highlight_color"] == "#38BDF8" and by_id["pop"]["position"] == "middle" and by_id["pop"]["max_words"] == 3
-    assert by_id["karaoke"]["highlight_color"] == "#FFD60A"
-    assert by_id["boxed"]["box_color"] and by_id["boxed"]["box_opacity"] > 0
-    assert by_id["bold_caps"]["uppercase"] and by_id["bold_caps"]["font"] == "condensed" and by_id["bold_caps"]["max_words"] == 2
-    assert by_id["minimal"]["weight"] == "regular" and by_id["minimal"]["size"] == "s"
+    ink = by_id["ink"]
+    assert (ink["text_color"], ink["highlight_color"], ink["align"], ink["scrim"], ink["max_lines"]) == \
+        ("#0F172A", "#94A3B8", "left", "fade_light", 2)
+    assert by_id["night"]["text_color"] == "#FFFFFF" and by_id["night"]["scrim"] == "fade_dark"
+    assert by_id["sky"]["highlight_color"] == "#0EA5E9" and by_id["ink_center"]["align"] == "center"
+    assert by_id["ink_line"]["max_lines"] == 1
+    assert preset_style("nope").preset == "ink"  # unknown id -> the default look
+
+
+def test_legacy_preset_ids_still_validate_and_old_styles_keep_their_defaults():
+    old = CaptionStyle.model_validate({**STYLE, "preset": "karaoke"})
+    assert (old.align, old.reveal, old.scrim, old.max_lines) == ("center", "line", "none", 1)
 
 
 def test_presets_endpoint_requires_auth_and_matches_contract(client):
@@ -90,9 +102,9 @@ def test_saved_caption_style_roundtrip_validation_and_isolation(client):
     r = client.put("/v1/me/caption-style", json={"style": {**STYLE, "text_color": "#abcdef"}})
     assert r.status_code == 200 and r.json()["style"]["text_color"] == "#ABCDEF"
     assert client.get("/v1/me/caption-style").json()["style"] == {**STYLE, "text_color": "#ABCDEF"}
-    r = client.put("/v1/me/caption-style", json={"style": preset_style("boxed").model_dump()})
-    assert r.json()["style"]["preset"] == "boxed"
-    assert client.get("/v1/me/caption-style").json()["style"]["preset"] == "boxed"
+    r = client.put("/v1/me/caption-style", json={"style": preset_style("night").model_dump()})
+    assert r.json()["style"]["preset"] == "night"
+    assert client.get("/v1/me/caption-style").json()["style"]["preset"] == "night"
     assert client.put("/v1/me/caption-style", json={"style": {**STYLE, "text_color": "red"}}).status_code == 422
     assert client.put("/v1/me/caption-style", json={"style": STYLE, "extra": 1}).status_code == 422
     assert client.put("/v1/me/caption-style", json=STYLE).status_code == 422  # must be wrapped in {"style": ...}
@@ -103,7 +115,7 @@ def test_saved_caption_style_roundtrip_validation_and_isolation(client):
 
     with get_sessionmaker()() as s:
         assert get_user_style(s, "someone-else") is None
-        assert get_user_style(s, "dev").preset == "boxed"
+        assert get_user_style(s, "dev").preset == "night"
 
 
 # =========================================================================== synthetic screenshots
@@ -320,12 +332,12 @@ def test_edit_stores_explicit_style_or_falls_back_to_saved_style(client, upload_
     meta = _gen(explicit.json()["id"]).meta
     assert meta["caption_style"] == STYLE and meta["captions"] is True
 
-    client.put("/v1/me/caption-style", json={"style": preset_style("pop").model_dump()})
+    client.put("/v1/me/caption-style", json={"style": preset_style("sky").model_dump()})
     saved = _create(client, [a["id"]])
-    assert _gen(saved.json()["id"]).meta["caption_style"]["preset"] == "pop"
-    override = _create(client, [a["id"]], caption_style=preset_style("boxed").model_dump(), captions=False)
+    assert _gen(saved.json()["id"]).meta["caption_style"]["preset"] == "sky"
+    override = _create(client, [a["id"]], caption_style=preset_style("night").model_dump(), captions=False)
     meta = _gen(override.json()["id"]).meta
-    assert meta["caption_style"]["preset"] == "boxed" and meta["captions"] is False
+    assert meta["caption_style"]["preset"] == "night" and meta["captions"] is False
 
     assert _create(client, [a["id"]], caption_style={**STYLE, "text_color": "#12"}).status_code == 422
     assert _create(client, [a["id"]], captions="sometimes").status_code == 422
@@ -355,7 +367,7 @@ def test_revisions_and_variants_inherit_the_root_caption_style(client, upload_as
     with get_sessionmaker()() as s:
         s.get(Generation, uuid.UUID(root_id)).status = "completed"
         s.commit()
-    client.put("/v1/me/caption-style", json={"style": preset_style("minimal").model_dump()})  # must NOT leak in
+    client.put("/v1/me/caption-style", json={"style": preset_style("ink_line").model_dump()})  # must NOT leak in
     rev = client.post(f"/v1/edits/{root_id}/instructions", json={"instruction": "Make it shorter please"})
     restore = client.post(f"/v1/edits/{root_id}/restore", json={"source": 0, "start": 0.0, "end": 1.0})
     variants = client.post(f"/v1/edits/{root_id}/variants", json={"count": 2})
@@ -534,7 +546,7 @@ needs_libass = pytest.mark.skipif(not shutil.which("ffmpeg") or not _ffmpeg_has_
 
 
 @needs_libass
-@pytest.mark.parametrize("preset_id", ["clean", "boxed", "karaoke"])
+@pytest.mark.parametrize("preset_id", ["ink", "night", "sky"])
 def test_libass_burns_the_generated_ass_file(tmp_path, preset_id):
     from server.runtime.local_edit_runner import write_styled_ass
 
@@ -551,3 +563,57 @@ def test_libass_burns_the_generated_ass_file(tmp_path, preset_id):
     b = np.frombuffer((tmp_path / "without.raw").read_bytes(), np.uint8).astype(int)
     assert a.shape == b.shape and np.abs(a - b).mean() > 0.5  # something was really drawn
 
+
+
+# =========================================================================== word reveal (second preset set)
+SENTENCE = [{"text": t, "start": round(0.1 + i * 0.3, 2), "end": round(0.1 + i * 0.3 + 0.25, 2)}
+            for i, t in enumerate("It's perfectly stretchy. They dry super quick and feel great on long runs".split())]
+
+
+def test_word_reveal_pages_fit_the_frame_and_never_exceed_max_lines():
+    style = preset_style("ink").model_dump()
+    pages = caption_ass.layout_pages(SENTENCE, style, 1080, 1920)
+    assert [w["text"] for p in pages for ln in p for w in ln] == [w["text"] for w in SENTENCE]  # nothing lost/reordered
+    size = caption_ass.font_px(style, 1080, 1920)
+    avail = 1080 - 2 * caption_ass.side_margin(style, 1080)
+    for page in pages:
+        assert 1 <= len(page) <= 2
+        for line in page:
+            assert caption_ass.text_width(" ".join(w["text"] for w in line), style, size) <= avail
+    one = caption_ass.layout_pages(SENTENCE, preset_style("ink_line").model_dump(), 1080, 1920)
+    assert all(len(p) == 1 for p in one)
+    # a long pause always starts a new page
+    paused = SENTENCE[:2] + [{**SENTENCE[2], "start": 5.0, "end": 5.3}]
+    assert len(caption_ass.layout_pages(paused, style, 1080, 1920)) == 2
+
+
+def test_word_reveal_events_colour_spoken_current_and_hide_later_words():
+    style = preset_style("ink").model_dump()
+    ass = caption_ass.build_ass([{"start": 0, "end": 9, "words": SENTENCE}], style, 1080, 1920)
+    assert "WrapStyle: 2" in ass
+    f = _style_fields(ass)
+    assert f["Fontname"] == "Plus Jakarta Sans" and f["Alignment"] == "1" and f["Outline"] == "0" and f["BorderStyle"] == "1"
+    d = _dialogues(ass)
+    first = d[0][9]
+    ink, soft = "\\1c&H2A170F&", "\\1c&HB8A394&"  # #0F172A and #94A3B8 as ASS BGR
+    assert soft in first and ink not in first and first.count("\\1a&HFF&") >= 1  # word 1 current, rest hidden
+    second = d[1][9]
+    assert second.index(ink) < second.index(soft)  # word 1 spoken (ink), word 2 current (soft)
+    # timings follow the words and never overlap
+    starts = [caption_ass.ass_timestamp(w["start"]) for w in SENTENCE[:3]]
+    assert [x[1] for x in d[:3]] == starts
+    times = [(x[1], x[2]) for x in d]
+    assert all(a[1] <= b[0] for a, b in zip(times, times[1:]))
+    # every word appears in every event of its page (hidden ones keep their space, so nothing shifts)
+    assert all(t in first for t in ("It's", "perfectly"))
+
+
+def test_scrim_png_fades_from_clear_to_mostly_opaque(tmp_path):
+    from PIL import Image
+
+    from server.runtime.local_edit_runner import write_scrim
+
+    assert not write_scrim("none", tmp_path / "x.png", 90, 160)
+    assert write_scrim("fade_light", tmp_path / "s.png", 90, 160)
+    a = np.asarray(Image.open(tmp_path / "s.png"))[..., 3]
+    assert a[:70].max() == 0 and a[-1].min() > 200 and np.all(np.diff(a[:, 0].astype(int)) >= 0)
