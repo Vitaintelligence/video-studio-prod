@@ -14,45 +14,36 @@ from sqlalchemy.orm import Session
 from server.db.models import UserSettings, utcnow
 from server.schemas.caption import PRESET_IDS, CaptionStyle
 
-DEFAULT_PRESET_ID = "clean"
+DEFAULT_PRESET_ID = "ink"
+
+# One family: bold geometric sans (Plus Jakarta Sans, OFL), no outline, no box, words appear as they are spoken,
+# at most two lines, over a soft full-width fade. Spoken words use text_color; the word being spoken uses
+# highlight_color (a lighter tone, or sky blue); later words of the same caption are not shown yet.
+_FAMILY = {"font": "geometric", "weight": "bold", "uppercase": False, "outline_color": None, "outline_width": 0.0,
+           "box_color": None, "box_opacity": 0.0, "position": "bottom", "size": "m", "max_words": 12,
+           "reveal": "word", "max_lines": 2}
+_INK, _INK_SOFT, _SKY = "#0F172A", "#94A3B8", "#0EA5E9"
+_WHITE, _WHITE_SOFT, _SKY_LIGHT = "#FFFFFF", "#8FA3BF", "#38BDF8"
+
+
+def _look(pid: str, **over: Any) -> dict[str, Any]:
+    return {**_FAMILY, "preset": pid, **over}
+
 
 _PRESETS: list[dict[str, Any]] = [
-    {
-        "id": "clean", "name": "Clean", "hyperframes_skin": "claude",
-        "style": {"preset": "clean", "font": "sans", "weight": "bold", "uppercase": False, "text_color": "#FFFFFF",
-                  "outline_color": "#000000", "outline_width": 3.0, "box_color": None, "box_opacity": 0.0,
-                  "highlight_color": None, "position": "bottom", "size": "m", "max_words": 4},
-    },
-    {
-        "id": "pop", "name": "Pop", "hyperframes_skin": "blue-professional",
-        "style": {"preset": "pop", "font": "sans", "weight": "black", "uppercase": False, "text_color": "#FFFFFF",
-                  "outline_color": "#000000", "outline_width": 4.0, "box_color": None, "box_opacity": 0.0,
-                  "highlight_color": "#38BDF8", "position": "middle", "size": "l", "max_words": 3},
-    },
-    {
-        "id": "boxed", "name": "Boxed", "hyperframes_skin": "bold-poster",
-        "style": {"preset": "boxed", "font": "sans", "weight": "bold", "uppercase": False, "text_color": "#111111",
-                  "outline_color": None, "outline_width": 0.0, "box_color": "#FFFFFF", "box_opacity": 1.0,
-                  "highlight_color": None, "position": "bottom", "size": "m", "max_words": 4},
-    },
-    {
-        "id": "karaoke", "name": "Karaoke", "hyperframes_skin": "biennale-yellow",
-        "style": {"preset": "karaoke", "font": "rounded", "weight": "bold", "uppercase": False, "text_color": "#FFFFFF",
-                  "outline_color": "#000000", "outline_width": 3.0, "box_color": None, "box_opacity": 0.0,
-                  "highlight_color": "#FFD60A", "position": "bottom", "size": "m", "max_words": 4},
-    },
-    {
-        "id": "minimal", "name": "Minimal", "hyperframes_skin": "cartesian",
-        "style": {"preset": "minimal", "font": "sans", "weight": "regular", "uppercase": False, "text_color": "#FFFFFF",
-                  "outline_color": "#000000", "outline_width": 1.5, "box_color": None, "box_opacity": 0.0,
-                  "highlight_color": None, "position": "bottom", "size": "s", "max_words": 5},
-    },
-    {
-        "id": "bold_caps", "name": "Bold Caps", "hyperframes_skin": "blockframe",
-        "style": {"preset": "bold_caps", "font": "condensed", "weight": "black", "uppercase": True,
-                  "text_color": "#FFFFFF", "outline_color": "#000000", "outline_width": 5.0, "box_color": None,
-                  "box_opacity": 0.0, "highlight_color": None, "position": "middle", "size": "l", "max_words": 2},
-    },
+    {"id": "ink", "name": "Ink", "hyperframes_skin": "claude",
+     "style": _look("ink", text_color=_INK, highlight_color=_INK_SOFT, align="left", scrim="fade_light")},
+    {"id": "sky", "name": "Sky", "hyperframes_skin": "blue-professional",
+     "style": _look("sky", text_color=_INK, highlight_color=_SKY, align="left", scrim="fade_light")},
+    {"id": "ink_center", "name": "Centered", "hyperframes_skin": "cartesian",
+     "style": _look("ink_center", text_color=_INK, highlight_color=_INK_SOFT, align="center", scrim="fade_light")},
+    {"id": "night", "name": "Night", "hyperframes_skin": "blockframe",
+     "style": _look("night", text_color=_WHITE, highlight_color=_WHITE_SOFT, align="left", scrim="fade_dark")},
+    {"id": "night_sky", "name": "Night Sky", "hyperframes_skin": "cobalt-grid",
+     "style": _look("night_sky", text_color=_WHITE, highlight_color=_SKY_LIGHT, align="left", scrim="fade_dark")},
+    {"id": "ink_line", "name": "One Line", "hyperframes_skin": "bold-poster",
+     "style": _look("ink_line", text_color=_INK, highlight_color=_INK_SOFT, align="left", scrim="fade_light",
+                    size="l", max_lines=1, max_words=6)},
 ]
 
 # Validate the built-ins once at import time: a broken preset must fail loudly, never reach a client.

@@ -419,6 +419,32 @@ def write_styled_ass(words: list[dict], style: dict, path: Path, width: int, hei
     return True
 
 
+SCRIM_START_FRACTION = 0.5  # the fade starts half-way down the frame
+SCRIM_MAX_ALPHA = {"fade_light": 0.9, "fade_dark": 0.78}
+SCRIM_COLOR = {"fade_light": (248, 250, 252), "fade_dark": (8, 15, 30)}
+
+
+def write_scrim(kind: str | None, path: Path, width: int, height: int) -> bool:
+    """A full-frame RGBA PNG: transparent above SCRIM_START_FRACTION, then an eased fade to SCRIM_MAX_ALPHA at the
+    bottom edge. Overlaid under the captions so dark or light text stays readable on any footage."""
+    if kind not in SCRIM_COLOR:
+        return False
+    try:
+        import numpy as np
+        from PIL import Image
+    except ImportError:
+        return False
+    y = np.arange(height, dtype=np.float32) / max(height - 1, 1)
+    t = np.clip((y - SCRIM_START_FRACTION) / (1.0 - SCRIM_START_FRACTION), 0.0, 1.0)
+    eased = t * t * (3.0 - 2.0 * t)  # smoothstep: no visible edge where the fade begins
+    alpha = (np.minimum(eased * 1.35, 1.0) * SCRIM_MAX_ALPHA[kind] * 255).astype(np.uint8)
+    img = np.zeros((height, width, 4), dtype=np.uint8)
+    img[..., :3] = SCRIM_COLOR[kind]
+    img[..., 3] = alpha[:, None]
+    Image.fromarray(img, "RGBA").save(path)
+    return True
+
+
 def _burn_styled_captions(final: Path, work: Path, words: list[dict], style: dict,
                           frame: tuple[int, int] | None) -> bool:
     if frame is None:
@@ -435,9 +461,21 @@ def _burn_styled_captions(final: Path, work: Path, words: list[dict], style: dic
     captioned = work / "captioned.mp4"
     try:
         # Same relative-filename + cwd trick as the SRT path. The .ass file carries its own style and PlayRes.
-        ff(["ffmpeg", "-y", "-v", "error", "-i", str(final), "-vf", "subtitles=captions.ass",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "copy", "-movflags", "+faststart", str(captioned)],
-           cwd=work)
+        # Bundled caption fonts are copied next to it so `fontsdir` is a plain relative name too.
+        from server.runtime.caption_ass import FONTS_DIR
+
+        sub = "subtitles=captions.ass"
+        if FONTS_DIR.is_dir():
+            shutil.copytree(FONTS_DIR, work / "capfonts", dirs_exist_ok=True)
+            sub += ":fontsdir=capfonts"
+        cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(final)]
+        if write_scrim(style.get("scrim"), work / "scrim.png", frame[0], frame[1]):
+            cmd += ["-loop", "1", "-i", "scrim.png", "-filter_complex",
+                    f"[0:v][1:v]overlay=0:0:shortest=1:format=auto,{sub},format=yuv420p[v]", "-map", "[v]", "-map", "0:a?"]
+        else:
+            cmd += ["-vf", sub]
+        ff(cmd + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "copy", "-movflags", "+faststart",
+                  str(captioned)], cwd=work)
     except EditError:
         return False
     os.replace(captioned, final)
