@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import asynccontextmanager
+from functools import lru_cache
 
 import structlog
 from fastapi import FastAPI
@@ -12,7 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from server.api.routes import auth, capabilities, captions, edits, generations, health, projects, uploads
+from server.api.routes import auth, billing, capabilities, captions, edits, generations, health, projects, uploads
+from server.billing.apple import build_apple_verifier
 from server.core.config import Settings, get_settings
 from server.core.errors import ErrorCode, error_body, install_error_handlers
 from server.core.logging import configure_logging
@@ -35,9 +37,11 @@ class RequestContextMiddleware:
     """Request id, security headers, JSON content-type and body-size enforcement
     (pure ASGI so the body limit also applies to chunked uploads)."""
 
-    def __init__(self, app: ASGIApp, max_body_bytes: int):
+    def __init__(self, app: ASGIApp, max_body_bytes: int, path_limits: dict[str, int] | None = None):
         self.app = app
         self.max_body_bytes = max_body_bytes
+        # Per-path JSON body caps that differ from the default (signed App Store JWS carry certificate chains).
+        self.path_limits = path_limits or {}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -74,8 +78,9 @@ class RequestContextMiddleware:
             # multipart screenshot: streamed into memory by its own handler, which enforces its own size cap
             is_upload = is_upload or (method == "POST" and path == captions.ANALYZE_PATH)
             if method in ("POST", "PUT", "PATCH") and not is_upload:
+                max_body = self.path_limits.get(path, self.max_body_bytes)
                 declared = headers.get(b"content-length")
-                if declared is not None and declared.isdigit() and int(declared) > self.max_body_bytes:
+                if declared is not None and declared.isdigit() and int(declared) > max_body:
                     await reject(413, ErrorCode.PAYLOAD_TOO_LARGE, "Request body too large.")
                     return
                 has_body = (declared not in (None, b"0")) or b"transfer-encoding" in headers
@@ -92,7 +97,7 @@ class RequestContextMiddleware:
                     message = await receive()
                     if message["type"] == "http.request":
                         received += len(message.get("body", b""))
-                        if received > self.max_body_bytes:
+                        if received > max_body:
                             too_large = True
                             return {"type": "http.request", "body": b"", "more_body": False}
                     return message
@@ -138,16 +143,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.get_redis = get_redis
     app.state.get_rate_limiter = get_rate_limiter
     app.state.enqueue = enqueue_generation
+    app.state.get_apple_verifier = lru_cache(maxsize=1)(lambda: build_apple_verifier(settings))  # built lazily
 
     if settings.cors_allowed_origins:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=settings.cors_allowed_origins,
-            allow_methods=["GET", "POST", "PUT"],
+            allow_methods=["GET", "POST", "PUT", "DELETE"],
             allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
             max_age=600,
         )
-    app.add_middleware(RequestContextMiddleware, max_body_bytes=settings.max_body_bytes)
+    billing_cap = max(settings.max_body_bytes, settings.billing_max_body_bytes)
+    app.add_middleware(RequestContextMiddleware, max_body_bytes=settings.max_body_bytes,
+                       path_limits={billing.VERIFY_PATH: billing_cap, billing.NOTIFICATIONS_PATH: billing_cap})
     install_error_handlers(app)
 
     app.include_router(health.router)
@@ -158,6 +166,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(projects.router)
     app.include_router(edits.router)
     app.include_router(captions.router)
+    app.include_router(billing.router)
 
     if settings.storage_backend == "local" and not settings.is_production:
         _mount_dev_media(app)

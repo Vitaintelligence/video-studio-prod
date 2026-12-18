@@ -33,6 +33,10 @@ License v3.0**. Its `LICENSE` and all upstream copyright notices are preserved u
 | structlog | MIT / Apache-2.0 |
 | claude-agent-sdk (Anthropic) | Anthropic Commercial Terms of Service |
 | faster-whisper / CTranslate2 | MIT |
+| app-store-server-library (Apple Inc., App Store Server Library for Python) | MIT (Copyright 2023 Apple Inc.; NOTICE.txt acknowledges attrs, MIT) |
+| PyJWT, asn1, cattrs, attrs (via app-store-server-library) | MIT |
+| pyOpenSSL, cryptography, requests (via app-store-server-library) | Apache-2.0 (cryptography: Apache-2.0 or BSD-3-Clause) |
+| Apple Root CA - G3 certificate (`backend/server/billing/certs`) | Public root certificate published by Apple at apple.com/certificateauthority |
 | OpenAI Whisper model weights ("base") | MIT |
 | FFmpeg | LGPL/GPL depending on build (Debian's `ffmpeg` package is GPL-enabled) |
 | Node.js | MIT |

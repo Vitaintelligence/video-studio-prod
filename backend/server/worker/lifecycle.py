@@ -49,6 +49,18 @@ def _shutting_down(**_kwargs) -> None:
     log.info("worker_shutting_down")
 
 
+def reap_stale_jobs(settings) -> int:
+    """Fail + refund jobs killed by the hard time limit or lost with their worker (see reap_stale_generations)."""
+    from server.db.session import get_sessionmaker
+    from server.services.generation_service import reap_stale_generations
+
+    with get_sessionmaker()() as session:
+        n = reap_stale_generations(session, settings)
+    if n:
+        log.warning("stale_jobs_reaped", count=n)
+    return n
+
+
 def _publish_loop() -> None:
     settings = get_settings()
     redis_client = get_redis()
@@ -58,6 +70,10 @@ def _publish_loop() -> None:
             log.info("capabilities_published", generation_available=doc["generation_available"], features=doc["features"])
         except Exception:
             log.exception("capabilities_publish_failed")
+        try:
+            reap_stale_jobs(settings)
+        except Exception:
+            log.exception("stale_job_reap_failed")
         _shutdown.wait(CAPABILITY_REFRESH_SECONDS)
 
 

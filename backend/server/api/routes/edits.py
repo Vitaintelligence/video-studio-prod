@@ -147,8 +147,14 @@ def create_variants(edit_id: uuid.UUID, body: VariantsCreate, response: Response
     if not created:
         response.headers["Idempotent-Replay"] = "true"
     else:
-        for gen in rows:
-            _enqueue(session, enqueue, gen)
+        for i, gen in enumerate(rows):
+            try:
+                _enqueue(session, enqueue, gen)
+            except AppError:
+                # The queue is down: fail (and refund) every variant that was never enqueued, not just this one.
+                for rest in rows[i + 1:]:
+                    gsvc.mark_failed(session, rest.id, ErrorCode.QUEUE_UNAVAILABLE.value, "queue unavailable")
+                raise
     return EditList(items=[es.edit_out(session, g, storage, with_versions=False) for g in rows])
 
 

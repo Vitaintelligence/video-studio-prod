@@ -10,6 +10,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Callable
 
 from fastapi import Request
 
@@ -66,9 +67,20 @@ def issue_device_token(secret: str, install_id: uuid.UUID, ttl_seconds: int, *, 
     return f"{payload}.{_device_signature(secret, payload)}", expires_at
 
 
+def device_subject(install_id: uuid.UUID) -> str:
+    """Keep the install UUID out of storage keys and database rows."""
+    return f"device:{hashlib.sha256(install_id.bytes).hexdigest()[:32]}"
+
+
 class DeviceSessionAuthProvider(AuthProvider):
-    def __init__(self, secret: str | None):
+    """``revoked_before(user_id)`` returns an epoch second: tokens issued at or before it are rejected
+    (DELETE /v1/me). The issue time is the token's expiry minus the session TTL."""
+
+    def __init__(self, secret: str | None, ttl_seconds: int = 0,
+                 revoked_before: Callable[[str], int | None] | None = None):
         self._secret = secret
+        self._ttl = ttl_seconds
+        self._revoked_before = revoked_before
 
     def authenticate(self, request: Request) -> Principal:
         if not self._secret:
@@ -92,14 +104,26 @@ class DeviceSessionAuthProvider(AuthProvider):
         expected = _device_signature(self._secret, payload)
         if not secrets.compare_digest(signature.encode(), expected.encode()):
             raise _unauthorized()
-        # Keep the install UUID out of storage keys and database rows.
-        subject = hashlib.sha256(install_id.bytes).hexdigest()[:32]
-        return Principal(user_id=f"device:{subject}")
+        user_id = device_subject(install_id)
+        if self._revoked_before is not None:
+            cutoff = self._revoked_before(user_id)
+            if cutoff is not None and expires_at - self._ttl <= cutoff:
+                raise _unauthorized()
+        return Principal(user_id=user_id)
 
 
 def build_auth_provider(settings: Settings) -> AuthProvider:
     if settings.auth_mode == "dev_token":
         return DevTokenAuthProvider(settings.dev_token_value)
     if settings.auth_mode == "device_session":
-        return DeviceSessionAuthProvider(settings.device_auth_secret_value)
+        return DeviceSessionAuthProvider(settings.device_auth_secret_value, settings.device_session_ttl_seconds,
+                                         revoked_before=_db_revoked_before)
     raise ValueError(f"Unsupported AUTH_MODE {settings.auth_mode!r}")
+
+
+def _db_revoked_before(user_id: str) -> int | None:
+    from server.billing.service import revoked_before
+    from server.db.session import get_sessionmaker
+
+    with get_sessionmaker()() as session:
+        return revoked_before(session, user_id)

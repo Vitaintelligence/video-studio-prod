@@ -19,3 +19,5 @@ claude-agent-sdk==0.2.157
 faster-whisper==1.2.1
 # Face detection for smart auto-crop (Haar cascade, bundled with the wheel; no network, no model download).
 opencv-python-headless==4.11.0.86
+# Apple's official App Store Server Library (MIT): offline StoreKit 2 / Server Notification V2 JWS verification.
+app-store-server-library==3.1.2

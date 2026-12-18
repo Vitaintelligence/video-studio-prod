@@ -84,6 +84,27 @@ See [.env.example](.env.example) (provider variables are copied verbatim from up
 keys) serves that snapshot; until a worker reports it says `status: "unknown"`, and once a worker reports
 `generation_available: false`, `POST /v1/generations` returns 503 instead of queueing a doomed job.
 
+## Billing (App Store subscriptions and credits)
+
+The server is the only authority on subscriptions and credits (contract: `BILLING_CONTRACT_M1.md`).
+
+- `GET /v1/config`: plans (App Store product id -> tier, `credits_per_period` per billing period), job costs, paywall copy,
+  flags. Defined in `server/billing/catalog.py`; override any top-level key with `BILLING_CATALOG_JSON`. All numbers and
+  product ids are **placeholders** until pricing is set. Prices are never served: the app shows StoreKit's `displayPrice`.
+- `POST /v1/billing/verify`: StoreKit 2 `jwsRepresentation`s, verified **offline** with Apple's `app-store-server-library`
+  (x5c chain to Apple Root CA G3 in `server/billing/certs`, signature, bundle id, known product). No App Store key.
+- `POST /v1/billing/apple/notifications`: App Store Server Notifications V2 (no auth, rate limited per IP, idempotent on
+  `notificationUUID`; 200 after a valid signature, 400 otherwise).
+- `GET /v1/me/account`, `DELETE /v1/me` (deletes projects, assets + storage objects, generations + outputs, caption style;
+  keeps anonymised purchase/ledger rows; revokes the device session).
+- Credits: append-only `credit_ledger` + cached `user_credit_balance`. Creating an edit / revision / restore / N variants
+  reserves the cost in the same DB transaction as the job row (conditional UPDATE: no overspend under concurrency;
+  402 `INSUFFICIENT_CREDITS` with `error.details = {needed, balance}`). Failed, cancelled and timed-out jobs are refunded
+  once (keyed on the generation id). Users without an entitlement get `free_credits` once.
+- `APPLE_ENVIRONMENT=Sandbox` (default) or `Production` (needs `APPLE_APP_APPLE_ID`; also accepts Sandbox for App Review).
+  `BILLING_ALLOW_XCODE_LOCAL=true` accepts unsigned Xcode StoreKit-testing transactions in `APP_ENV=development` only; the
+  API refuses to start with it (or `APPLE_ENVIRONMENT=Xcode|LocalTesting`) in production.
+
 ## Development
 
 ```bash

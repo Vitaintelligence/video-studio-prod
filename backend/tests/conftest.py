@@ -35,6 +35,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENMONTAGE_DIR", str(engine))
     monkeypatch.setenv("AGENT_TRANSCRIPT_DIR", str(tmp_path / "agent-logs"))
     monkeypatch.setenv("CANCEL_POLL_SECONDS", "0.05")
+    # Billing: generous free allowance so non-billing tests never hit 402; billing tests override it.
+    monkeypatch.setenv("BILLING_CATALOG_JSON", '{"free_credits": 1000}')
+    monkeypatch.setenv("APPLE_ENABLE_ONLINE_CHECKS", "false")  # never reach Apple's OCSP from tests
 
     from server.core import config
     from server.db import session as dbsession

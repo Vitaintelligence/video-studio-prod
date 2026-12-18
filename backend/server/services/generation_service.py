@@ -10,13 +10,14 @@ import base64
 import hashlib
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from server.billing.ledger import refund_generation
 from server.core.config import Settings
 from server.core.errors import AppError, ErrorCode, client_message
 from server.db.models import ACTIVE_STATUSES, TERMINAL_STATUSES, Generation, GenerationStatus, utcnow
@@ -189,7 +190,9 @@ def request_cancel(session: Session, generation_id: uuid.UUID, user_id: str) -> 
         .where(Generation.id == generation_id, Generation.status == S.queued.value)
         .values(status=S.cancelled.value, completed_at=now, updated_at=now, error_code=ErrorCode.CANCELLED.value)
     ).rowcount
-    if not n:
+    if n:
+        refund_generation(session, generation_id)  # same transaction as the terminal transition
+    else:
         session.execute(
             update(Generation)
             .where(Generation.id == generation_id, Generation.status.in_([S.starting.value, S.running.value]))
@@ -204,11 +207,16 @@ def request_cancel(session: Session, generation_id: uuid.UUID, user_id: str) -> 
 # Worker-side transitions
 # --------------------------------------------------------------------------
 
-def _apply(session: Session, generation_id: uuid.UUID, allowed_from: set[str], **values: Any) -> bool:
+def _apply(session: Session, generation_id: uuid.UUID, allowed_from: set[str], *, refund: bool = False,
+           **values: Any) -> bool:
+    """Conditional transition. With ``refund`` the job's credit reserve is returned in the SAME transaction, and only
+    by the one caller whose UPDATE actually moved the row (the ledger key makes a repeat a no-op anyway)."""
     values.setdefault("updated_at", utcnow())
     n = session.execute(
         update(Generation).where(Generation.id == generation_id, Generation.status.in_(allowed_from)).values(**values)
     ).rowcount
+    if n and refund:
+        refund_generation(session, generation_id)
     session.commit()
     return bool(n)
 
@@ -290,6 +298,7 @@ def mark_failed(session: Session, generation_id: uuid.UUID, code: str, safe_mess
         session,
         generation_id,
         RUNNABLE_VALUES | {S.cancel_requested.value},
+        refund=True,
         status=S.failed.value,
         error_code=code,
         error_message=safe_message[:500],
@@ -302,6 +311,7 @@ def mark_cancelled(session: Session, generation_id: uuid.UUID) -> bool:
         session,
         generation_id,
         RUNNABLE_VALUES | {S.cancel_requested.value},
+        refund=True,
         status=S.cancelled.value,
         error_code=ErrorCode.CANCELLED.value,
         completed_at=utcnow(),
@@ -327,3 +337,38 @@ def mark_requeued(session: Session, generation_id: uuid.UUID, restarts: int) -> 
         current_stage=None,
         meta=meta,
     )
+
+
+def ensure_terminal_refund(session: Session, generation_id: uuid.UUID) -> bool:
+    """Backstop for redelivered / re-run tasks: a failed or cancelled job must hold no reserve. Idempotent."""
+    status = session.scalar(select(Generation.status).where(Generation.id == generation_id))
+    if status not in (S.failed.value, S.cancelled.value):
+        return False
+    done = refund_generation(session, generation_id)
+    session.commit()
+    return done
+
+
+def reap_stale_generations(session: Session, settings: Settings, *, user_id: str | None = None) -> int:
+    """Fail (TIMEOUT, with refund) jobs a worker started but never finished.
+
+    Celery's hard time limit kills the task without running our code, and a lost worker may never be redelivered, so a
+    row could otherwise stay starting/running (holding its credit reserve) forever. Anything started longer ago than
+    the hard limit and the visibility timeout (plus a margin) cannot still be running. Queued jobs are never reaped (a backlog is legitimate).
+    """
+    # Past both the hard limit and the broker's redelivery window: a lost task gets its redelivery chance first.
+    horizon = max(settings.generation_hard_timeout_seconds, settings.celery_visibility_timeout_seconds) + 600
+    cutoff = utcnow() - timedelta(seconds=horizon)
+    stmt = select(Generation.id, Generation.status).where(
+        Generation.status.in_([S.starting.value, S.running.value, S.cancel_requested.value]),
+        Generation.started_at.is_not(None), Generation.started_at < cutoff)
+    if user_id is not None:
+        stmt = stmt.where(Generation.user_id == user_id)
+    reaped = 0
+    for gid, status in session.execute(stmt.limit(200)).all():
+        if status == S.cancel_requested.value:
+            ok = mark_cancelled(session, gid)
+        else:
+            ok = mark_failed(session, gid, ErrorCode.TIMEOUT.value, client_message(ErrorCode.TIMEOUT.value))
+        reaped += int(ok)
+    return reaped

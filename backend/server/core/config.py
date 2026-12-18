@@ -127,6 +127,26 @@ class Settings(BaseSettings):
     transcribe_language: str | None = None  # None = auto-detect
     takes_llm_enabled: bool = True  # let the editing model choose among the engine's candidate takes
 
+    # --- billing (App Store, StoreKit 2) -------------------------------------------
+    # Offline JWS verification only: x5c chain -> Apple Root CA G3 (server/billing/certs). No App Store Server API key.
+    apple_bundle_id: str = "com.adcut.app"
+    apple_app_apple_id: int | None = None  # numeric App Apple ID; required by the library for Production
+    # Primary environment. Production also accepts Sandbox (App Review and TestFlight purchase in the sandbox).
+    apple_environment: Literal["Sandbox", "Production", "Xcode", "LocalTesting"] = "Sandbox"
+    # Development only: additionally accept Xcode StoreKit-testing transactions. They are signed by Xcode's local
+    # certificate, not by Apple, so the library decodes them WITHOUT signature verification. Refused in production.
+    billing_allow_xcode_local: bool = False
+    # OCSP revocation checks against Apple during chain verification (network). Default: on in production only.
+    apple_enable_online_checks: bool | None = None
+    apple_root_certs_dir: Path = BACKEND_DIR / "server" / "billing" / "certs"
+    # Optional JSON object merged over the built-in catalog (server/billing/catalog.py): plans, job_costs, paywall,
+    # flags, free_credits. Lets pricing/allowances change without an app release or a code change.
+    billing_catalog_json: str | None = None
+    billing_max_body_bytes: int = 256 * 1024  # signed JWS bodies carry certificate chains
+    rate_limit_billing_verify_per_minute: int = 20
+    rate_limit_apple_notifications_per_minute: int = 120  # per client IP
+    rate_limit_account_delete_per_minute: int = 3
+
     # --- smoke tests -------------------------------------------------------
     allow_paid_smoke_test: bool = False
     allow_paid_e2e: bool = False
@@ -180,8 +200,31 @@ class Settings(BaseSettings):
             )
         return self
 
+    def assert_billing_safe(self) -> None:
+        """Never accept unverified JWS outside development: the Xcode/LocalTesting environments skip signature checks."""
+        if self.is_production and self.billing_allow_xcode_local:
+            raise ValueError("BILLING_ALLOW_XCODE_LOCAL=true accepts unsigned Xcode StoreKit transactions and is "
+                             "refused when APP_ENV=production.")
+        if self.apple_environment in ("Xcode", "LocalTesting") and self.app_env != "development":
+            raise ValueError(f"APPLE_ENVIRONMENT={self.apple_environment} accepts unsigned transactions and is only "
+                             "allowed when APP_ENV=development. Use Sandbox or Production.")
+        if self.apple_environment == "Production" and self.apple_app_apple_id is None:
+            raise ValueError("APPLE_ENVIRONMENT=Production requires APPLE_APP_APPLE_ID (the numeric App Apple ID).")
+
+    @property
+    def xcode_transactions_allowed(self) -> bool:
+        """Unsigned (Xcode StoreKit testing) transactions: development only, and only when explicitly enabled."""
+        return self.app_env == "development" and self.billing_allow_xcode_local
+
+    @property
+    def apple_online_checks(self) -> bool:
+        if self.apple_enable_online_checks is not None:
+            return self.apple_enable_online_checks
+        return self.is_production
+
     def assert_api_ready(self) -> None:
         """Checks that only the public API needs. The worker holds no client credential, so it must not require one."""
+        self.assert_billing_safe()
         if self.is_production:
             if self.auth_mode == "dev_token":
                 token = self.dev_api_token.get_secret_value() if self.dev_api_token else ""

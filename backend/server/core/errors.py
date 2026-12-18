@@ -37,6 +37,9 @@ class ErrorCode(str, Enum):
     OUTPUT_INVALID = "OUTPUT_INVALID"
     TIMEOUT = "TIMEOUT"
     NOT_FOUND = "NOT_FOUND"
+    INSUFFICIENT_CREDITS = "INSUFFICIENT_CREDITS"
+    INVALID_TRANSACTION = "INVALID_TRANSACTION"
+    BILLING_UNAVAILABLE = "BILLING_UNAVAILABLE"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -59,17 +62,26 @@ def client_message(code: str) -> str:
 
 
 class AppError(Exception):
-    def __init__(self, code: ErrorCode, message: str, status_code: int = 400, headers: dict | None = None):
+    def __init__(self, code: ErrorCode, message: str, status_code: int = 400, headers: dict | None = None,
+                 details: dict | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
         self.headers = headers or {}
+        self.details = details
 
 
-def error_body(code: ErrorCode | str, message: str) -> dict:
+def error_body(code: ErrorCode | str, message: str, details: dict | None = None) -> dict:
+    """``details`` (machine-readable, e.g. ``{"needed": 2, "balance": 1}``) is the canonical place for extra fields.
+    The same keys are mirrored directly on ``error`` for clients that read them there."""
     code_value = code.value if isinstance(code, ErrorCode) else code
-    return {"error": {"code": code_value, "message": message}}
+    err: dict = {"code": code_value, "message": message}
+    if details:
+        err["details"] = dict(details)
+        for k, v in details.items():
+            err.setdefault(k, v)
+    return {"error": err}
 
 
 _PATH_RE = re.compile(r"([A-Za-z]:\\|/)(?:[\w.\-]+[\\/])+[\w.\-]*")
@@ -88,6 +100,7 @@ _STATUS_CODES = {
     401: ErrorCode.UNAUTHORIZED,
     404: ErrorCode.NOT_FOUND,
     405: ErrorCode.INVALID_REQUEST,
+    402: ErrorCode.INSUFFICIENT_CREDITS,
     413: ErrorCode.PAYLOAD_TOO_LARGE,
     415: ErrorCode.INVALID_REQUEST,
     422: ErrorCode.INVALID_REQUEST,
@@ -97,7 +110,8 @@ _STATUS_CODES = {
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError):
-        return JSONResponse(error_body(exc.code, exc.message), status_code=exc.status_code, headers=exc.headers)
+        return JSONResponse(error_body(exc.code, exc.message, exc.details), status_code=exc.status_code,
+                            headers=exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):

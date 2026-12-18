@@ -33,6 +33,7 @@ from server.schemas.edit import (
     VersionOut,
 )
 from server.schemas.generation import GenerationError
+from server.billing import service as billing
 from server.services.caption_styles import get_user_style
 from server.services.edit_planner import ALLOWED_VARIANT_STRATEGIES, DEFAULT_HOOK_STRATEGIES, HOOK_STRATEGIES
 from server.services.generation_service import _aware, fingerprint_obj
@@ -115,9 +116,13 @@ def _replay(existing: Generation, fp: str) -> Generation:
     return existing
 
 
-def _persist(session: Session, gen: Generation, scoped_key: str | None, fp: str) -> tuple[Generation, bool]:
+def _persist(session: Session, gen: Generation, scoped_key: str | None, fp: str,
+             settings: Settings) -> tuple[Generation, bool]:
+    """Insert the job row and reserve its credits in ONE transaction (402 rolls both back)."""
     session.add(gen)
     try:
+        session.flush()
+        billing.charge_jobs(session, gen.user_id, [gen], settings)
         session.commit()
     except IntegrityError:
         session.rollback()
@@ -148,6 +153,7 @@ def create_edit(session: Session, req: EditCreate, *, user_id: str, idempotency_
     if existing:
         return _replay(existing, fp), False
 
+    billing.ensure_account(session, user_id, settings)  # commits; must run before anything is staged
     assets = list(session.scalars(select(Asset).where(Asset.id.in_(req.asset_ids), Asset.user_id == user_id)))
     if len(assets) != len(set(req.asset_ids)):
         raise AppError(ErrorCode.INVALID_REQUEST, "One or more source files were not found.", 422)
@@ -179,7 +185,7 @@ def create_edit(session: Session, req: EditCreate, *, user_id: str, idempotency_
               "duration_explicit": req.duration_target_seconds is not None,
               **_caption_meta(style.model_dump(mode="json") if style else None, req.captions)},
     )
-    return _persist(session, gen, scoped_key, fp)
+    return _persist(session, gen, scoped_key, fp, settings)
 
 
 def _caption_meta(style: dict | None, captions: bool | None) -> dict:
@@ -228,6 +234,7 @@ def create_revision(session: Session, edit_id: uuid.UUID, instruction: str, *, u
     if target.status not in (S.completed.value,):
         raise AppError(ErrorCode.INVALID_REQUEST, "Wait for this version to finish before revising it.", 409)
     _guard(session, user_id)
+    billing.ensure_account(session, user_id, settings)
 
     last = session.scalar(select(func.max(Generation.revision_number)).where(
         (Generation.id == root.id) | ((Generation.parent_id == root.id) & (Generation.kind == "revision")))) or 1
@@ -242,7 +249,7 @@ def create_revision(session: Session, edit_id: uuid.UUID, instruction: str, *, u
               "duration_explicit": (root.meta or {}).get("duration_explicit", False),
               **_inherited_caption_meta(root)},
     )
-    return _persist(session, gen, scoped_key, fp)
+    return _persist(session, gen, scoped_key, fp, settings)
 
 
 def create_restore_revision(session: Session, edit_id: uuid.UUID, restored: dict, *, user_id: str,
@@ -265,6 +272,7 @@ def create_restore_revision(session: Session, edit_id: uuid.UUID, restored: dict
     if target.status != S.completed.value:
         raise AppError(ErrorCode.INVALID_REQUEST, "Wait for this version to finish before restoring footage.", 409)
     _guard(session, user_id)
+    billing.ensure_account(session, user_id, settings)
 
     prior = list(session.scalars(select(Generation).where(
         Generation.parent_id == root.id, Generation.kind == "revision").order_by(Generation.revision_number)))
@@ -297,7 +305,7 @@ def create_restore_revision(session: Session, edit_id: uuid.UUID, restored: dict
             **_inherited_caption_meta(root),
         },
     )
-    return _persist(session, gen, scoped_key, fp)
+    return _persist(session, gen, scoped_key, fp, settings)
 
 
 def create_variants(session: Session, edit_id: uuid.UUID, count: int, strategy: str, *, user_id: str,
@@ -327,6 +335,7 @@ def create_variants(session: Session, edit_id: uuid.UUID, count: int, strategy: 
     if already + count > settings.max_variants_per_edit:
         raise AppError(ErrorCode.INVALID_REQUEST, "This edit already has the maximum number of variants.", 422)
     _guard(session, user_id, adding=count)
+    billing.ensure_account(session, user_id, settings)
 
     picks = DEFAULT_HOOK_STRATEGIES[:count] if strategy == "hooks" else [strategy]
     # rotate through strategies not yet used, so a second batch adds new directions
@@ -353,6 +362,8 @@ def create_variants(session: Session, edit_id: uuid.UUID, count: int, strategy: 
         ))
     session.add_all(rows)
     try:
+        session.flush()
+        billing.charge_jobs(session, user_id, rows, settings)  # N x cost, all or nothing, same transaction
         session.commit()
     except IntegrityError:
         session.rollback()

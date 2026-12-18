@@ -104,6 +104,7 @@ def _execute(
         return "not_found"
     if gen.status in {s.value for s in TERMINAL_STATUSES}:
         log.info("generation_already_terminal", status=gen.status)
+        svc.ensure_terminal_refund(session, gid)  # redelivery backstop; idempotent
         return "already_terminal"
     if gen.status == "cancel_requested":
         svc.mark_cancelled(session, gid)
