@@ -127,6 +127,12 @@ class Settings(BaseSettings):
     transcribe_language: str | None = None  # None = auto-detect
     takes_llm_enabled: bool = True  # let the editing model choose among the engine's candidate takes
 
+    # --- UGC create flow (products + scripts) --------------------------------------
+    # Paid LLM script writing. OFF: needs Saksham's explicit approval and a budget. Templates are used meanwhile.
+    ugc_script_llm_enabled: bool = False
+    ugc_fetch_links: bool = True  # SSRF-safe server-side fetch of product links (no JS, 2 MB, 8 s, 3 redirects)
+    rate_limit_ugc_per_minute: int = 20
+
     # --- billing (App Store, StoreKit 2) -------------------------------------------
     # Offline JWS verification only: x5c chain -> Apple Root CA G3 (server/billing/certs). No App Store Server API key.
     apple_bundle_id: str = "com.adcut.app"

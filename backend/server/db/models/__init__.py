@@ -14,3 +14,4 @@ from server.db.models.billing import (  # noqa: F401
     SessionRevocation,
     UserCreditBalance,
 )
+from server.db.models.ugc import UgcProduct, UgcScript  # noqa: F401,E402

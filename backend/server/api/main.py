@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from server.api.routes import auth, billing, capabilities, captions, edits, generations, health, projects, uploads
+from server.api.routes import auth, billing, capabilities, captions, edits, generations, health, projects, ugc, uploads
 from server.billing.apple import build_apple_verifier
 from server.core.config import Settings, get_settings
 from server.core.errors import ErrorCode, error_body, install_error_handlers
@@ -77,6 +77,10 @@ class RequestContextMiddleware:
             is_upload = path.startswith("/v1/uploads/") and path.endswith("/content")  # streamed by its own handler
             # multipart screenshot: streamed into memory by its own handler, which enforces its own size cap
             is_upload = is_upload or (method == "POST" and path == captions.ANALYZE_PATH)
+            # product photo upload: multipart, streamed and capped by its own handler (JSON bodies take the normal path)
+            ctype0 = headers.get(b"content-type", b"").decode("latin-1").lower()
+            is_upload = is_upload or (method == "POST" and path == ugc.PRODUCTS_PATH
+                                      and ctype0.startswith("multipart/form-data"))
             if method in ("POST", "PUT", "PATCH") and not is_upload:
                 max_body = self.path_limits.get(path, self.max_body_bytes)
                 declared = headers.get(b"content-length")
@@ -167,6 +171,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(edits.router)
     app.include_router(captions.router)
     app.include_router(billing.router)
+    app.include_router(ugc.router)
 
     if settings.storage_backend == "local" and not settings.is_production:
         _mount_dev_media(app)

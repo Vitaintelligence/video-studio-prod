@@ -386,6 +386,9 @@ def delete_account(session: Session, user_id: str, storage, settings: Settings) 
     session.execute(delete(Asset).where(Asset.user_id == user_id))
     session.execute(delete(Project).where(Project.user_id == user_id))
     session.execute(delete(UserSettings).where(UserSettings.user_id == user_id))
+    from server.services.ugc_service import delete_user_ugc
+
+    delete_user_ugc(session, user_id)  # products + scripts; product photos are Asset rows, removed above
     session.execute(update(Purchase).where(Purchase.user_id == user_id).values(user_id=anon, updated_at=utcnow()))
     session.execute(update(CreditLedger).where(CreditLedger.user_id == user_id).values(user_id=anon))
     session.execute(update(CreditLedger).where(CreditLedger.idempotency_key == f"free:{user_id}")

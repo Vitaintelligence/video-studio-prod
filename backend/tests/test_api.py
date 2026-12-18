@@ -136,6 +136,7 @@ def test_no_unrestricted_agent_endpoints(client):
             "/v1/edits/{edit_id}/instructions", "/v1/edits/{edit_id}/restore", "/v1/edits/{edit_id}/variants",
             "/v1/caption-styles/presets", "/v1/caption-styles/analyze", "/v1/me/caption-style",
             "/v1/config", "/v1/me/account", "/v1/me", "/v1/billing/verify", "/v1/billing/apple/notifications",
+            "/v1/ugc/products", "/v1/ugc/scripts", "/v1/ugc/claims/check",
         }
 
 
