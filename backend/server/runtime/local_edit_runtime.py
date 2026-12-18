@@ -29,7 +29,8 @@ from server.core.errors import ErrorCode
 from server.providers.openrouter import OpenRouterProvider, ProviderError
 from server.runtime.base import Abort, JobContext, RuntimeOrchestrator, RuntimeResult
 from server.runtime.mock_runtime import _write_checkpoint
-from server.services.edit_planner import EditPlan, plan_edit
+from server.services import director as director_mod
+from server.services.edit_planner import EditPlan, apply_director, plan_edit
 from server.services.take_llm import decide_takes
 
 log = structlog.get_logger(__name__)
@@ -60,6 +61,25 @@ class _Proc:
         self.stderr = ""
 
 
+def director_requested(ctx: JobContext) -> bool:
+    """The Auto Director runs when the edit carries a script and the client did not switch it off."""
+    return bool(ctx.script) and ctx.director is not False
+
+
+def director_insights(cut: dict) -> dict:
+    """Numeric summary for EditOut.insights (the full cut list travels separately as EditOut.director)."""
+    st = cut.get("stats", {})
+    counts = st.get("counts", {})
+    return {
+        "director": True,
+        "source_seconds": st.get("before_seconds", 0.0), "output_seconds": st.get("after_seconds", 0.0),
+        "false_starts_removed": counts.get("false_start", 0), "repeats_removed": counts.get("repeat", 0),
+        "fillers_removed": counts.get("filler", 0), "pauses_tightened": counts.get("silence", 0),
+        "off_script_removed": counts.get("offscript", 0),
+        "retakes_removed": counts.get("false_start", 0) + counts.get("repeat", 0),
+    }
+
+
 class LocalEditRuntime(RuntimeOrchestrator):
     name = "local_edit"
     runner_cmd: list[str] | None = None  # test seam (render runner only)
@@ -72,8 +92,11 @@ class LocalEditRuntime(RuntimeOrchestrator):
         return list(LOCAL_EDIT_STAGES)
 
     def build_plan(self, ctx: JobContext) -> EditPlan:
-        return plan_edit(ctx.prompt, duration_target_seconds=ctx.duration_seconds if ctx.duration_explicit else None,
+        plan = plan_edit(ctx.prompt, duration_target_seconds=ctx.duration_seconds if ctx.duration_explicit else None,
                          cta_text=ctx.cta_text, hook_text=ctx.hook_text, captions=ctx.captions)
+        if director_requested(ctx):
+            plan = apply_director(plan, ctx.captions)
+        return plan
 
     # ------------------------------------------------------------------------------------
     def run_generation(self, ctx: JobContext) -> RuntimeResult:
@@ -101,9 +124,23 @@ class LocalEditRuntime(RuntimeOrchestrator):
             spent = abort or 0.0
         _write_checkpoint(pdir, pid, pipe, "broll", "completed", spent)
 
-        # ---- best-take selection (talking-head cleanup)
+        # ---- Auto Director (scripted recording) or best-take selection (talking-head cleanup)
         timeline: list[dict] | None = None
+        director_cut: dict | None = None
         _write_checkpoint(pdir, pid, pipe, "analyze", "in_progress", spent)
+        if plan.director:
+            outcome = self._direct(ctx, warnings)
+            if isinstance(outcome, Abort):
+                return RuntimeResult("aborted", abort=outcome, provider=self.name)
+            director_cut = outcome
+            if director_cut is None:  # no usable cut: fall back to today's cleanup, with an honest warning
+                plan.director = False
+                plan.best_takes = plan.remove_silence = True
+            else:
+                if ctx.restore_ranges:
+                    director_cut = director_mod.apply_restores(director_cut, ctx.restore_ranges, len(ctx.source_files))
+                timeline = director_mod.timeline_of(director_cut)
+                insights = director_insights(director_cut)
         if plan.best_takes:
             outcome = self._select_takes(ctx, plan, warnings)
             if isinstance(outcome, Abort):
@@ -119,12 +156,44 @@ class LocalEditRuntime(RuntimeOrchestrator):
             "sources": [str(p) for p in ctx.source_files], "broll": broll_files, "plan": plan.to_dict(),
             "warnings": warnings, "spent_usd": spent, "timeline": timeline,
         }
+        if director_cut is not None:
+            spec["director"] = True
         if ctx.caption_style:
             spec["caption_style"] = dict(ctx.caption_style)
         result = self._render(ctx, spec)
         result.insights = {**insights, **result.insights}
         result.kept_ranges = list(timeline or [])
+        result.director = director_cut if result.status == "completed" else None
         return result
+
+    # ------------------------------------------------------------------------------------
+    def _direct(self, ctx: JobContext, warnings: list[str]):
+        """Returns the director cut (dict), None after adding a warning, or an Abort."""
+        s = self.settings
+        if importlib.util.find_spec("faster_whisper") is None:
+            warnings.append("director_unavailable")
+            log.warning("director_skipped", reason="faster_whisper_not_installed")
+            return None
+        p = self._spawn(ctx, "server.runtime.director_runner", {
+            "sources": [str(x) for x in ctx.source_files], "sentences": list(ctx.script or []),
+            "model": s.transcribe_model, "language": s.transcribe_language,
+        }, timeout=max(s.generation_soft_timeout_seconds - 300, 120))
+        if p.abort:
+            return p.abort
+        cut = p.event.get("director") if p.event.get("ok") else None
+        if not isinstance(cut, dict) or not cut.get("segments"):
+            warnings.append("director_unavailable")
+            if isinstance(cut, dict) and "no_speech_detected" in cut.get("warnings", []):
+                warnings.append("no_speech_detected")
+            log.warning("director_failed", error=p.event.get("error"), stderr=p.stderr[-300:])
+            return None
+        warnings.extend(w for w in cut.get("warnings", []) if isinstance(w, str))
+        st = cut["stats"]
+        # ids, counts and durations only: never the transcript or the script (the user's words)
+        log.info("director_decision", sentences=len(cut.get("sentences", [])), kept_segments=st["kept_segments"],
+                 counts=st["counts"], before_seconds=st["before_seconds"], after_seconds=st["after_seconds"],
+                 chosen=[x.get("chosen") for x in cut.get("sentences", [])])
+        return cut
 
     @staticmethod
     def _merge_ranges(timeline: list[dict], restores: list[dict], source_count: int) -> list[dict]:

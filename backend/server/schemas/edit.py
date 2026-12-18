@@ -79,6 +79,33 @@ class VariantInfo(BaseModel):
     label: str
 
 
+MAX_SCRIPT_SENTENCES = 40
+MAX_SENTENCE_CHARS = 300
+MAX_SCRIPT_CHARS = 4000
+
+
+class ScriptIn(BaseModel):
+    """The script the creator read, one entry per sentence (Auto Director input)."""
+
+    model_config = ConfigDict(extra="forbid")
+    sentences: list[str] = Field(min_length=1, max_length=MAX_SCRIPT_SENTENCES)
+
+    @field_validator("sentences")
+    @classmethod
+    def _s(cls, v: list[str]) -> list[str]:
+        out = []
+        for s in v:
+            s = " ".join(_clean(s).split())
+            if not s:
+                raise ValueError("sentences must not be empty")
+            if len(s) > MAX_SENTENCE_CHARS:
+                raise ValueError(f"each sentence must be at most {MAX_SENTENCE_CHARS} characters")
+            out.append(s)
+        if sum(len(s) for s in out) > MAX_SCRIPT_CHARS:
+            raise ValueError(f"the script must be at most {MAX_SCRIPT_CHARS} characters")
+        return out
+
+
 class EditCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -95,6 +122,10 @@ class EditCreate(BaseModel):
     caption_style: CaptionStyle | None = None
     # True forces captions on even if the instruction does not ask for them; False forces them off.
     captions: bool | None = None
+    # Auto Director: the script that was read. With a script the edit removes false starts, repeats, fillers,
+    # off-script talk and dead air and keeps the best take of each sentence; director=false keeps today's behaviour.
+    script: ScriptIn | None = None
+    director: bool | None = None
 
     @field_validator("project_name")
     @classmethod
@@ -150,6 +181,55 @@ class EditSourceOut(BaseModel):
     playback_url: str | None = None
 
 
+class DirectorKeptOut(BaseModel):
+    source: int
+    start: float
+    end: float
+    sentence: int | None = None
+    kind: Literal["script", "adlib", "restored"] = "script"
+    text: str = ""
+
+
+class DirectorRemovedOut(BaseModel):
+    """A removed source range. POST /v1/edits/{id}/restore with {source, start, end} brings it back."""
+
+    source: int
+    start: float
+    end: float
+    reason: Literal["false_start", "repeat", "filler", "silence", "offscript"]
+    sentence: int | None = None
+    text: str = ""
+    restored: bool = False
+
+
+class DirectorAttemptOut(BaseModel):
+    id: str
+    source: int
+    start: float
+    end: float
+    coverage: float
+    score: float
+    status: Literal["kept", "false_start", "repeat"]
+
+
+class DirectorSentenceOut(BaseModel):
+    index: int
+    text: str
+    chosen: str | None = None
+    attempts: list[DirectorAttemptOut] = Field(default_factory=list)
+
+
+class DirectorOut(BaseModel):
+    """What the Auto Director kept and removed ("Show what we removed")."""
+
+    before_seconds: float
+    after_seconds: float
+    removed_by_reason: dict[str, float] = Field(default_factory=dict)
+    kept: list[DirectorKeptOut] = Field(default_factory=list)
+    removed: list[DirectorRemovedOut] = Field(default_factory=list)
+    sentences: list[DirectorSentenceOut] = Field(default_factory=list)
+
+
 class EditOut(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID | None
@@ -172,6 +252,7 @@ class EditOut(BaseModel):
     insights: dict[str, float | int | bool] = Field(default_factory=dict)  # e.g. retakes_removed
     kept_ranges: list[CutRange] = Field(default_factory=list)
     sources: list[EditSourceOut] = Field(default_factory=list)
+    director: DirectorOut | None = None  # only for Auto Director edits
     error: GenerationError | None = None
     versions: list[VersionOut] = Field(default_factory=list)
     created_at: datetime

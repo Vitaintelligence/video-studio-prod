@@ -45,6 +45,7 @@ class EditPlan:
     speed_opening: bool = False
     speed_all: float = 1.0
     best_takes: bool = False  # transcribe, group repeated takes, keep the best of each
+    director: bool = False  # Auto Director: script-aware cut (server/services/director.py) replaces best_takes
     captions: bool = False
     cta_text: str | None = None
     hook_text: str | None = None
@@ -66,6 +67,7 @@ class EditPlan:
             "speed_opening": self.speed_opening,
             "speed_all": self.speed_all,
             "best_takes": self.best_takes,
+            "director": self.director,
             "captions": self.captions,
             "cta_text": self.cta_text,
             "hook_text": self.hook_text,
@@ -152,4 +154,24 @@ def plan_edit(
     if not plan.recognized:
         plan.needs_agent = True
         plan.reasons.append("no_deterministic_operation_recognized")
+    return plan
+
+
+def apply_director(plan: EditPlan, captions: bool | None) -> EditPlan:
+    """A scripted recording is cut by the Auto Director: deterministic, local, never routed to an agent. Its own pause
+    policy replaces generic silence removal, and it never speeds up or length-trims the read (that would cut a
+    sentence or the punchline). Captions default on (the user's caption style), unless the client said no."""
+    plan.director = True
+    plan.best_takes = False
+    plan.remove_silence = False
+    plan.trim_start_seconds = 0.0
+    plan.target_duration_seconds = None
+    plan.shorten = False
+    plan.speed_opening = False
+    plan.speed_all = 1.0
+    plan.captions = captions if isinstance(captions, bool) else True
+    plan.needs_agent = False
+    plan.reasons = [r for r in plan.reasons if r not in ("creative_judgement", "no_deterministic_operation_recognized")]
+    if "auto_director" not in plan.recognized:
+        plan.recognized.append("auto_director")
     return plan

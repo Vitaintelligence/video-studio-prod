@@ -49,6 +49,8 @@ class JobContext:
     restore_ranges: list[dict] = field(default_factory=list)
     caption_style: dict | None = None  # CaptionStyle dict (server/schemas/caption.py); None = default captions
     captions: bool | None = None  # True/False = client override of caption burn-in; None = the instruction decides
+    script: list[str] | None = None  # Auto Director: the script sentences the creator read (None = no script)
+    director: bool | None = None  # False = a script is attached but the Auto Director is switched off
 
 
 RuntimeStatus = Literal["completed", "aborted", "failed", "timeout"]
@@ -67,6 +69,7 @@ class RuntimeResult:
     insights: dict = field(default_factory=dict)  # safe summary numbers for the client (e.g. retakes removed)
     kept_ranges: list[dict] = field(default_factory=list)  # source-relative ranges used in the rendered cut
     source_durations_seconds: list[float | None] = field(default_factory=list)  # verified, input order
+    director: dict | None = None  # Auto Director cut list (kept / removed spans with reasons, durations)
 
 
 class RuntimeOrchestrator(ABC):

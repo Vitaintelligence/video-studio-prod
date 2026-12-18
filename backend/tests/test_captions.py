@@ -338,7 +338,7 @@ def test_old_request_fingerprints_are_unchanged_and_new_fields_are_fingerprinted
     a = upload_asset()
     first = _create(client, [a["id"]], key="legacy")
     req = EditCreate(asset_ids=[a["id"]], instruction=INSTRUCTION)
-    old_body = req.model_dump(mode="json", exclude={"project_name", "caption_style", "captions"})
+    old_body = req.model_dump(mode="json", exclude={"project_name", "caption_style", "captions", "script", "director"})
     assert _gen(first.json()["id"]).meta["request_fingerprint"] == fingerprint_obj(old_body)
     replay = _create(client, [a["id"]], key="legacy", caption_style=None, captions=None)
     assert replay.status_code == 202 and replay.json() == first.json()

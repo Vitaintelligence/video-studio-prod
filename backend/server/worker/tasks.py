@@ -154,6 +154,8 @@ def _execute(
         restore_ranges=list(meta0.get("restore_ranges", [])),
         caption_style=meta0.get("caption_style") if isinstance(meta0.get("caption_style"), dict) else None,
         captions=meta0.get("captions") if isinstance(meta0.get("captions"), bool) else None,
+        script=[str(s) for s in meta0["script"]] if isinstance(meta0.get("script"), list) else None,
+        director=meta0.get("director_mode") if isinstance(meta0.get("director_mode"), bool) else None,
     )
     # The chosen runtime may report a different stage vocabulary (e.g. the deterministic editor).
     stages = runtime.plan_stages(ctx) or stages
@@ -164,6 +166,7 @@ def _execute(
     insights: dict = dict(meta0.get("insights", {}))
     kept_ranges: list[dict] = list(meta0.get("kept_ranges", []))
     source_durations = list(meta0.get("source_durations_seconds", []))
+    director_cut = meta0.get("director") if isinstance(meta0.get("director"), dict) else None
 
     def poll() -> Abort | None:
         try:
@@ -195,6 +198,7 @@ def _execute(
             insights = dict(result.insights)
             kept_ranges = list(result.kept_ranges)
             source_durations = list(result.source_durations_seconds)
+            director_cut = result.director
             log.info("runtime_finished", status=result.status, turns=result.turns,
                      elapsed_ms=int((time.monotonic() - started) * 1000), detail=sanitize_text(result.detail, 400))
 
@@ -211,7 +215,8 @@ def _execute(
                 return _fail(session, gid, result.error_code or ErrorCode.GENERATION_FAILED, result.detail)
             # Keep verified render facts when final upload needs a retry and skips rendering.
             gen.meta = {**(gen.meta or {}), "warnings": warnings, "insights": insights,
-                        "kept_ranges": kept_ranges, "source_durations_seconds": source_durations}
+                        "kept_ranges": kept_ranges, "source_durations_seconds": source_durations,
+                        **({"director": director_cut} if director_cut else {})}
             session.commit()
 
         # ---- finalize: validate -> thumbnail -> upload -> persist ----
@@ -256,6 +261,7 @@ def _execute(
                 "provider_cost_usd": provider_spend, "llm_cost_usd": round(llm_cost, 4),
                 "warnings": warnings, "insights": insights, "kept_ranges": kept_ranges,
                 "source_durations_seconds": source_durations,
+                **({"director": director_cut} if director_cut else {}),
             },
         )
         est = _estimated_cost(project_dir)

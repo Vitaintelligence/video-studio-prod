@@ -506,7 +506,13 @@ def run(spec: dict) -> dict:
     stage("edit", "in_progress")
     parts: list[str] = []
     meta_for = {str(p): m for p, m in [*sources, *broll]}
-    for i, s in enumerate(segs):
+    # Auto Director cut: frame-exact spans + crossfaded audio in one body clip (server/runtime/director_render.py)
+    director_cut = bool(spec.get("director")) and bool(explicit) and not any(s.is_broll for s in segs)
+    if director_cut:
+        from server.runtime.director_render import render_director_body
+
+        parts.append(str(render_director_body(segs, work, w, h, crop_offsets, meta_for)))
+    for i, s in enumerate([] if director_cut else segs):
         cut = work / f"s{i:03d}_cut.mp4"
         trim({"operation": "cut", "input_path": str(s.src), "output_path": str(cut),
               "start_seconds": round(s.start, 3), "end_seconds": round(s.end, 3), "codec": "libx264"})

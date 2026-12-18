@@ -24,6 +24,7 @@ from server.core.errors import AppError, ErrorCode, client_message
 from server.db.models import Asset, Generation, GenerationStatus, Project, utcnow
 from server.schemas.edit import (
     AssetOut,
+    DirectorOut,
     EditCreate,
     EditOut,
     EditSourceOut,
@@ -145,7 +146,7 @@ def create_edit(session: Session, req: EditCreate, *, user_id: str, idempotency_
     scoped_key = f"{user_id}:{idempotency_key}" if idempotency_key else None
     body = req.model_dump(mode="json")
     # Preserve fingerprints for requests accepted before these optional fields existed.
-    for optional in ("project_name", "caption_style", "captions"):
+    for optional in ("project_name", "caption_style", "captions", "script", "director"):
         if body.get(optional) is None:
             body.pop(optional, None)
     fp = fingerprint_obj(body)
@@ -183,7 +184,8 @@ def create_edit(session: Session, req: EditCreate, *, user_id: str, idempotency_
         platform=req.platform,
         meta={"request_fingerprint": fp, "asset_ids": ordered_ids, "cta_text": req.cta_text,
               "duration_explicit": req.duration_target_seconds is not None,
-              **_caption_meta(style.model_dump(mode="json") if style else None, req.captions)},
+              **_caption_meta(style.model_dump(mode="json") if style else None, req.captions),
+              **_director_meta(req.script.sentences if req.script else None, req.director)},
     )
     return _persist(session, gen, scoped_key, fp, settings)
 
@@ -200,7 +202,32 @@ def _caption_meta(style: dict | None, captions: bool | None) -> dict:
 
 def _inherited_caption_meta(root: Generation) -> dict:
     meta = root.meta or {}
-    return _caption_meta(meta.get("caption_style"), meta.get("captions"))
+    return {**_caption_meta(meta.get("caption_style"), meta.get("captions")),
+            **_director_meta(meta.get("script"), meta.get("director_mode"))}
+
+
+def _director_meta(script: list[str] | None, director: bool | None) -> dict:
+    """Auto Director request keys for Generation.meta (only when a script is attached). Revisions, restores and
+    variants inherit them, so a restore re-runs the same director cut and then adds the restored range."""
+    out: dict = {}
+    if isinstance(script, list) and script:
+        out["script"] = [str(s) for s in script]
+        if isinstance(director, bool):
+            out["director_mode"] = director
+    return out
+
+
+def director_out(meta: dict) -> DirectorOut | None:
+    cut = meta.get("director")
+    if not isinstance(cut, dict):
+        return None
+    try:
+        st = cut.get("stats") or {}
+        return DirectorOut(before_seconds=st.get("before_seconds", 0.0), after_seconds=st.get("after_seconds", 0.0),
+                           removed_by_reason=st.get("removed_by_reason") or {}, kept=cut.get("segments") or [],
+                           removed=cut.get("removed") or [], sentences=cut.get("sentences") or [])
+    except Exception:  # noqa: BLE001 - a malformed stored cut list must never break GET /v1/edits/{id}
+        return None
 
 
 def _root_of(session: Session, gen: Generation) -> Generation:
@@ -470,6 +497,7 @@ def edit_out(session: Session, gen: Generation, storage: StorageService, *, with
         insights={k: v for k, v in (meta.get("insights") or {}).items() if isinstance(v, (int, float, bool))},
         kept_ranges=meta.get("kept_ranges", []),
         sources=_sources_out(session, gen, storage),
+        director=director_out(meta),
         error=error, versions=versions,
         created_at=_aware(gen.created_at), started_at=_aware(gen.started_at), completed_at=_aware(gen.completed_at),
         updated_at=_aware(gen.updated_at),
