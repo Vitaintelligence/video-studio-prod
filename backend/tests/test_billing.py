@@ -150,7 +150,8 @@ def test_config_shape(bclient):
         assert "price" not in str(p).lower()
     plans = {p["id"]: p for p in body["plans"]}
     assert {p["product_id"] for p in body["plans"]} == {
-        f"com.adcut.app.{t}.{c}" for t in ("starter", "pro", "ultimate") for c in ("monthly", "annual")}
+        f"com.adcut.app.{t}.{c}" for t in ("starter", "pro", "ultimate") for c in ("monthly", "annual")} - {
+        "com.adcut.app.ultimate.annual"} | {"com.adcut.app.unlimited.annual"}  # ASC id for Ultimate yearly
     # credits_per_period is per billing period: annual = 12 x monthly
     for tier in ("starter", "pro"):
         assert plans[f"{tier}_annual"]["credits_per_period"] == 12 * plans[f"{tier}_monthly"]["credits_per_period"]
