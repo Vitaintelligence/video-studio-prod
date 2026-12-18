@@ -217,7 +217,7 @@ def test_verify_rejects_invalid_transactions(bclient, pki, case):
         jws = FakeApplePKI.create("Untrusted").transaction()  # well-formed chain, but not to our trusted root
     elif case == "tampered":
         head, _payload, sig = pki.transaction().split(".")
-        other = pki.transaction(product_id="com.adcut.app.ultimate.annual").split(".")[1]
+        other = pki.transaction(product_id="com.adcut.app.unlimited.annual").split(".")[1]
         jws = ".".join([head, other, sig])  # valid chain, payload swapped -> signature no longer matches
     elif case == "wrong_bundle":
         jws = pki.transaction(bundle_id="com.someone.else")

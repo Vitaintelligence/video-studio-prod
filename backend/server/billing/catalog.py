@@ -32,7 +32,7 @@ DEFAULT_CATALOG: dict = {
          "credits_per_period": 3600, "unlimited": False, "badge": "Most popular"},
         {"id": "ultimate_monthly", "tier": "ultimate", "cycle": "monthly", "product_id": "com.adcut.app.ultimate.monthly",
          "credits_per_period": 0, "unlimited": True, "badge": None},
-        {"id": "ultimate_annual", "tier": "ultimate", "cycle": "annual", "product_id": "com.adcut.app.ultimate.annual",
+        {"id": "ultimate_annual", "tier": "ultimate", "cycle": "annual", "product_id": "com.adcut.app.unlimited.annual",
          "credits_per_period": 0, "unlimited": True, "badge": None},
     ],
     # PLACEHOLDER job costs in credits. `broll` is published but not charged in M1 (generative b-roll is off).
