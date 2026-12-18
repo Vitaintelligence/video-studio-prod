@@ -99,7 +99,10 @@ def plan_edit(
     duration_target_seconds: int | None = None,
     cta_text: str | None = None,
     hook_text: str | None = None,
+    captions: bool | None = None,
 ) -> EditPlan:
+    """`captions`: an explicit client choice (True forces burn-in on, False forces it off); None = the
+    instruction decides."""
     text = " ".join(instruction.split())
     plan = EditPlan(hook_text=clean_overlay_text(hook_text))
 
@@ -129,7 +132,7 @@ def plan_edit(
         plan.best_takes = True
         plan.remove_silence = True
         plan.recognized.append("best_takes")
-    if _RE_CAPTIONS.search(text):
+    if captions is True or (captions is None and _RE_CAPTIONS.search(text)):
         plan.captions = True
         plan.recognized.append("captions")
     if _RE_CTA.search(text) or cta_text:

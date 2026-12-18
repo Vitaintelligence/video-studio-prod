@@ -151,6 +151,8 @@ def _execute(
         variant_label=gen.variant_label, hook_text=meta0.get("hook_text"),
         duration_explicit=bool(meta0.get("duration_explicit", True)),
         restore_ranges=list(meta0.get("restore_ranges", [])),
+        caption_style=meta0.get("caption_style") if isinstance(meta0.get("caption_style"), dict) else None,
+        captions=meta0.get("captions") if isinstance(meta0.get("captions"), bool) else None,
     )
     # The chosen runtime may report a different stage vocabulary (e.g. the deterministic editor).
     stages = runtime.plan_stages(ctx) or stages

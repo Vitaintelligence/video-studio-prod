@@ -73,7 +73,7 @@ class LocalEditRuntime(RuntimeOrchestrator):
 
     def build_plan(self, ctx: JobContext) -> EditPlan:
         return plan_edit(ctx.prompt, duration_target_seconds=ctx.duration_seconds if ctx.duration_explicit else None,
-                         cta_text=ctx.cta_text, hook_text=ctx.hook_text)
+                         cta_text=ctx.cta_text, hook_text=ctx.hook_text, captions=ctx.captions)
 
     # ------------------------------------------------------------------------------------
     def run_generation(self, ctx: JobContext) -> RuntimeResult:
@@ -119,6 +119,8 @@ class LocalEditRuntime(RuntimeOrchestrator):
             "sources": [str(p) for p in ctx.source_files], "broll": broll_files, "plan": plan.to_dict(),
             "warnings": warnings, "spent_usd": spent, "timeline": timeline,
         }
+        if ctx.caption_style:
+            spec["caption_style"] = dict(ctx.caption_style)
         result = self._render(ctx, spec)
         result.insights = {**insights, **result.insights}
         result.kept_ranges = list(timeline or [])

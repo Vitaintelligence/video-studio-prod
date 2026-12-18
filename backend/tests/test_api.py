@@ -134,6 +134,7 @@ def test_no_unrestricted_agent_endpoints(client):
         "/v1/generations/{generation_id}/cancel", "/v1/uploads/presign", "/v1/uploads/{asset_id}/complete",
             "/v1/projects", "/v1/projects/{project_id}", "/v1/edits", "/v1/edits/{edit_id}", "/v1/edits/{edit_id}/cancel",
             "/v1/edits/{edit_id}/instructions", "/v1/edits/{edit_id}/restore", "/v1/edits/{edit_id}/variants",
+            "/v1/caption-styles/presets", "/v1/caption-styles/analyze", "/v1/me/caption-style",
         }
 
 

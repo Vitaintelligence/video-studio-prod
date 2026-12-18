@@ -33,6 +33,7 @@ from server.schemas.edit import (
     VersionOut,
 )
 from server.schemas.generation import GenerationError
+from server.services.caption_styles import get_user_style
 from server.services.edit_planner import ALLOWED_VARIANT_STRATEGIES, DEFAULT_HOOK_STRATEGIES, HOOK_STRATEGIES
 from server.services.generation_service import _aware, fingerprint_obj
 from server.services.pipelines import display_stage, pipeline_manifest_exists
@@ -138,9 +139,10 @@ def create_edit(session: Session, req: EditCreate, *, user_id: str, idempotency_
 
     scoped_key = f"{user_id}:{idempotency_key}" if idempotency_key else None
     body = req.model_dump(mode="json")
-    if req.project_name is None:
-        # Preserve fingerprints for mobile requests accepted before this optional field existed.
-        body.pop("project_name")
+    # Preserve fingerprints for requests accepted before these optional fields existed.
+    for optional in ("project_name", "caption_style", "captions"):
+        if body.get(optional) is None:
+            body.pop(optional, None)
     fp = fingerprint_obj(body)
     existing = _existing_by_key(session, scoped_key)
     if existing:
@@ -165,6 +167,8 @@ def create_edit(session: Session, req: EditCreate, *, user_id: str, idempotency_
     project.updated_at = utcnow()
 
     ordered_ids = [str(i) for i in dict.fromkeys(req.asset_ids)]
+    # Resolved once, at creation: later changes to the saved style never alter an edit already made.
+    style = req.caption_style or get_user_style(session, user_id)
     gen = Generation(
         id=uuid.uuid4(), user_id=user_id, idempotency_key=scoped_key, prompt=req.instruction, pipeline=DEFAULT_PIPELINE,
         status=S.queued.value, progress=0, duration_seconds_requested=req.duration_target_seconds or 30,
@@ -172,9 +176,25 @@ def create_edit(session: Session, req: EditCreate, *, user_id: str, idempotency_
         runtime_provider=settings.orchestrator_provider, kind="edit", project_id=project.id, revision_number=1,
         platform=req.platform,
         meta={"request_fingerprint": fp, "asset_ids": ordered_ids, "cta_text": req.cta_text,
-              "duration_explicit": req.duration_target_seconds is not None},
+              "duration_explicit": req.duration_target_seconds is not None,
+              **_caption_meta(style.model_dump(mode="json") if style else None, req.captions)},
     )
     return _persist(session, gen, scoped_key, fp)
+
+
+def _caption_meta(style: dict | None, captions: bool | None) -> dict:
+    """Caption keys for Generation.meta - only present when set, so older rows keep their exact shape."""
+    out: dict = {}
+    if isinstance(style, dict):
+        out["caption_style"] = style
+    if isinstance(captions, bool):
+        out["captions"] = captions
+    return out
+
+
+def _inherited_caption_meta(root: Generation) -> dict:
+    meta = root.meta or {}
+    return _caption_meta(meta.get("caption_style"), meta.get("captions"))
 
 
 def _root_of(session: Session, gen: Generation) -> Generation:
@@ -219,7 +239,8 @@ def create_revision(session: Session, edit_id: uuid.UUID, instruction: str, *, u
         revision_number=last + 1, platform=root.platform,
         meta={"request_fingerprint": fp, "asset_ids": (root.meta or {}).get("asset_ids", []),
               "cta_text": (root.meta or {}).get("cta_text"),
-              "duration_explicit": (root.meta or {}).get("duration_explicit", False)},
+              "duration_explicit": (root.meta or {}).get("duration_explicit", False),
+              **_inherited_caption_meta(root)},
     )
     return _persist(session, gen, scoped_key, fp)
 
@@ -273,6 +294,7 @@ def create_restore_revision(session: Session, edit_id: uuid.UUID, restored: dict
             "cta_text": (root.meta or {}).get("cta_text"),
             "duration_explicit": (root.meta or {}).get("duration_explicit", False),
             "restore_ranges": restore_ranges,
+            **_inherited_caption_meta(root),
         },
     )
     return _persist(session, gen, scoped_key, fp)
@@ -326,7 +348,8 @@ def create_variants(session: Session, edit_id: uuid.UUID, count: int, strategy: 
             platform=root.platform, variant_strategy=key, variant_label=label,
             meta={"request_fingerprint": fp, "asset_ids": (root.meta or {}).get("asset_ids", []),
                   "cta_text": (root.meta or {}).get("cta_text"), "hook_text": hook_text,
-                  "duration_explicit": (root.meta or {}).get("duration_explicit", False)},
+                  "duration_explicit": (root.meta or {}).get("duration_explicit", False),
+                  **_inherited_caption_meta(root)},
         ))
     session.add_all(rows)
     try:

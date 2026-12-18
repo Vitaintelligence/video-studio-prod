@@ -17,6 +17,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #  - python3/venv (OpenMontage + server), ffmpeg/ffprobe (composition, validation)
 #  - Chromium runtime libs + fonts (Remotion renders through headless Chrome)
 #  - tini (PID 1: forwards SIGTERM for graceful worker shutdown, reaps ffmpeg/chrome children)
+#  - tesseract-ocr (optional on-device OCR for the caption-style screenshot analyzer; free, offline)
+#  - fonts-dejavu-extra (DejaVu Sans Condensed, used by the "condensed" caption font)
 #  - deliberately NO curl/wget/git/ssh: the headless agent has no need for them
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates tini \
@@ -24,7 +26,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         libnss3 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libgbm1 libasound2 libxrandr2 libxkbcommon0 \
         libxfixes3 libxcomposite1 libxdamage1 libpango-1.0-0 libcairo2 libcups2 libxshmfence1 libglib2.0-0 \
-        fonts-liberation fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji \
+        fonts-liberation fonts-dejavu-core fonts-dejavu-extra fonts-noto-core fonts-noto-color-emoji \
+        tesseract-ocr \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root runtime user. HOME is writable (Claude CLI state, npm cache, piper models).

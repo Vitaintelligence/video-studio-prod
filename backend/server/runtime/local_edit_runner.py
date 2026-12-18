@@ -311,10 +311,10 @@ def normalize(src: Path, dst: Path, w: int, h: int, has_audio: bool, speed: floa
     ff(cmd)
 
 
-def build_caption_cues(words: list[dict]) -> list[dict]:
-    """Groups word-level timestamps into short on-screen caption lines (breaks on a pause, a length cap, or a
-    duration cap - never mid-word)."""
-    cues: list[dict] = []
+def group_caption_words(words: list[dict], max_words: int | None = None) -> list[list[dict]]:
+    """Groups word-level timestamps into short on-screen caption lines (breaks on a pause, a length cap, a
+    duration cap or - when given - a words-per-line cap; never mid-word, never reordered)."""
+    groups: list[list[dict]] = []
     cur: list[dict] = []
     for w in words:
         text = str(w.get("text", "")).strip()
@@ -325,13 +325,26 @@ def build_caption_cues(words: list[dict]) -> list[dict]:
             gap = start - cur[-1]["end"]
             joined_len = len(" ".join(c["text"] for c in cur)) + 1 + len(text)
             too_long = (end - cur[0]["start"] > CAPTION_MAX_SECONDS) or (joined_len > CAPTION_MAX_CHARS)
-            if gap > CAPTION_GAP_SECONDS or too_long:
-                cues.append({"start": cur[0]["start"], "end": cur[-1]["end"], "text": " ".join(c["text"] for c in cur)})
+            too_many = max_words is not None and len(cur) >= max_words
+            if gap > CAPTION_GAP_SECONDS or too_long or too_many:
+                groups.append(cur)
                 cur = []
         cur.append({"text": text, "start": start, "end": end})
     if cur:
-        cues.append({"start": cur[0]["start"], "end": cur[-1]["end"], "text": " ".join(c["text"] for c in cur)})
-    return cues
+        groups.append(cur)
+    return groups
+
+
+def build_caption_cues(words: list[dict]) -> list[dict]:
+    """Plain (unstyled) cues: {"start", "end", "text"} per on-screen line."""
+    return [{"start": g[0]["start"], "end": g[-1]["end"], "text": " ".join(c["text"] for c in g)}
+            for g in group_caption_words(words)]
+
+
+def build_styled_cues(words: list[dict], max_words: int) -> list[dict]:
+    """Styled cues keep their words (with timings) for karaoke: {"start", "end", "words": [...]}."""
+    return [{"start": g[0]["start"], "end": g[-1]["end"], "words": g}
+            for g in group_caption_words(words, max(1, min(int(max_words), 6)))]
 
 
 def _srt_timestamp(seconds: float) -> str:
@@ -360,9 +373,11 @@ def _escape_filter_path(path: str) -> str:
     return path.replace("\\", "/").replace(":", r"\:")
 
 
-def add_captions(final: Path, work: Path) -> bool:
+def add_captions(final: Path, work: Path, style: dict | None = None, frame: tuple[int, int] | None = None) -> bool:
     """Transcribes the finished cut and burns in real captions. Returns False (video left untouched) on any
-    failure - no speech, no ffmpeg subtitle support, anything - so a caption request is never silently faked."""
+    failure - no speech, no ffmpeg subtitle support, anything - so a caption request is never silently faked.
+    With a CaptionStyle dict an .ass file (style + word-level karaoke) is burned; without one, the original SRT
+    path is used unchanged."""
     if importlib.util.find_spec("faster_whisper") is None:
         return False
     try:
@@ -371,7 +386,10 @@ def add_captions(final: Path, work: Path) -> bool:
         transcript = transcribe_words(final, os.environ.get("TRANSCRIBE_MODEL", "base"), os.environ.get("TRANSCRIBE_LANGUAGE") or None)
     except Exception:
         return False
-    cues = build_caption_cues([{"text": w["word"], "start": w["start"], "end": w["end"]} for w in transcript.get("word_timestamps", [])])
+    words = [{"text": w["word"], "start": w["start"], "end": w["end"]} for w in transcript.get("word_timestamps", [])]
+    if style:
+        return _burn_styled_captions(final, work, words, style, frame)
+    cues = build_caption_cues(words)
     if not cues:
         return False
     write_srt(cues, work / "captions.srt")
@@ -382,6 +400,42 @@ def add_captions(final: Path, work: Path) -> bool:
         # cwd=work + a bare relative filename: the subtitles filter's own option parser mishandles an escaped
         # drive-letter colon in an absolute Windows path, so this sidesteps the problem rather than fighting it.
         ff(["ffmpeg", "-y", "-v", "error", "-i", str(final), "-vf", f"subtitles=captions.srt:force_style='{style}'",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "copy", "-movflags", "+faststart", str(captioned)],
+           cwd=work)
+    except EditError:
+        return False
+    os.replace(captioned, final)
+    return True
+
+
+def write_styled_ass(words: list[dict], style: dict, path: Path, width: int, height: int) -> bool:
+    """Writes captions.ass for a CaptionStyle dict. False when there is nothing to caption."""
+    from server.runtime.caption_ass import build_ass
+
+    cues = build_styled_cues(words, style.get("max_words", 4))
+    if not cues:
+        return False
+    path.write_text(build_ass(cues, style, width, height), encoding="utf-8")
+    return True
+
+
+def _burn_styled_captions(final: Path, work: Path, words: list[dict], style: dict,
+                          frame: tuple[int, int] | None) -> bool:
+    if frame is None:
+        try:
+            meta = probe(final)
+            frame = (int(meta["width"]), int(meta["height"]))
+        except (EditError, TypeError, ValueError):
+            return False
+    try:
+        if not write_styled_ass(words, style, work / "captions.ass", frame[0], frame[1]):
+            return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    captioned = work / "captioned.mp4"
+    try:
+        # Same relative-filename + cwd trick as the SRT path. The .ass file carries its own style and PlayRes.
+        ff(["ffmpeg", "-y", "-v", "error", "-i", str(final), "-vf", "subtitles=captions.ass",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "copy", "-movflags", "+faststart", str(captioned)],
            cwd=work)
     except EditError:
@@ -502,7 +556,9 @@ def run(spec: dict) -> dict:
     stage("captions", "in_progress")
     insights: dict = {}
     if plan["captions"]:
-        if add_captions(final, work):
+        style = spec.get("caption_style")
+        captioned = add_captions(final, work, style, (w, h)) if style else add_captions(final, work)
+        if captioned:
             insights["captions_added"] = True
         else:
             warnings.append("captions_unavailable")

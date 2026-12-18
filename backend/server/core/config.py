@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     # --- limits ------------------------------------------------------------
     rate_limit_generations_per_minute: int = 10
     rate_limit_uploads_per_minute: int = 30
+    rate_limit_caption_analyze_per_minute: int = 20
     max_upload_bytes_video: int = 500 * 1024 * 1024
     max_upload_bytes_image: int = 20 * 1024 * 1024
     presign_ttl_seconds: int = 900

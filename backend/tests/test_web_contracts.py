@@ -52,7 +52,8 @@ def test_legacy_mobile_idempotency_fingerprint_still_replays(client, upload_asse
     asset = upload_asset()
     response = _create(client, [asset["id"]], key="mobile")
     req = EditCreate(asset_ids=[asset["id"]], instruction=INSTRUCTION)
-    old_body = req.model_dump(mode="json", exclude={"project_name"})
+    # The body as the pre-project_name / pre-caption-style API dumped it (those optional fields did not exist).
+    old_body = req.model_dump(mode="json", exclude={"project_name", "caption_style", "captions"})
     with get_sessionmaker()() as session:
         gen = session.get(Generation, uuid.UUID(response.json()["id"]))
         assert gen.meta["request_fingerprint"] == fingerprint_obj(old_body)

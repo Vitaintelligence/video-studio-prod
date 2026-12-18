@@ -47,6 +47,8 @@ class JobContext:
     hook_text: str | None = None
     duration_explicit: bool = True  # False => duration_seconds is only a default, not a client target
     restore_ranges: list[dict] = field(default_factory=list)
+    caption_style: dict | None = None  # CaptionStyle dict (server/schemas/caption.py); None = default captions
+    captions: bool | None = None  # True/False = client override of caption burn-in; None = the instruction decides
 
 
 RuntimeStatus = Literal["completed", "aborted", "failed", "timeout"]

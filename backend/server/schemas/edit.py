@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from server.schemas.caption import CaptionStyle
 from server.schemas.generation import AspectRatio, GenerationError, StatusLiteral
 
 Platform = Literal["tiktok", "meta", "reels", "shorts"]
@@ -90,6 +91,10 @@ class EditCreate(BaseModel):
     duration_target_seconds: int | None = Field(default=None, ge=5, le=90)
     cta_text: str | None = Field(default=None, max_length=60)
     brand_kit_id: uuid.UUID | None = None
+    # Optional caption look; when absent the user's saved style (PUT /v1/me/caption-style) is used, if any.
+    caption_style: CaptionStyle | None = None
+    # True forces captions on even if the instruction does not ask for them; False forces them off.
+    captions: bool | None = None
 
     @field_validator("project_name")
     @classmethod
